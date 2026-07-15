@@ -1,0 +1,23 @@
+# --- Secrets / credentials (never commit) ---
+.env
+minio.license
+
+# --- Large binary artifacts (not source; fetch from upstream) ---
+*.tar.gz
+*.tgz
+*.jar
+*.zip
+
+# --- Other solutions, not part of the Docker lakehouse stack ---
+spark-cluster-airgapped/
+spark-cluster/
+hive-source/
+migration/
+generators/
+docs/
+presentation.html
+PRODUCTION-DEPLOYMENT-PLAN.md
+SPARK-MIGRATION-SUMMARY.md
+
+# --- Local tooling ---
+.claude/

@@ -1,0 +1,109 @@
+name: data-lakehouse
+
+# ─────────────────────────────────────────────────────────────────────────
+# Data Lakehouse Sandbox
+#   Storage + catalog : MinIO AIStor (native Iceberg REST catalog @ /_iceberg)
+#   Compute           : Apache Spark (spark-sql) + Trino
+# All host ports use the 3xxxx scheme (default port prefixed with "3").
+# ─────────────────────────────────────────────────────────────────────────
+
+services:
+  # ---------------------------------------------------------------------
+  # MinIO AIStor — object storage AND the Iceberg REST catalog.
+  # The catalog is served at http://minio:9000/_iceberg (SigV4, s3tables).
+  # ---------------------------------------------------------------------
+  minio:
+    image: ${AISTOR_IMAGE}
+    container_name: lakehouse-minio
+    command: server /data --console-address ":9001" --license /minio.license
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports:
+      - "${MINIO_API_PORT}:9000"       # S3 API + Iceberg REST catalog
+      - "${MINIO_CONSOLE_PORT}:9001"   # Web console
+    volumes:
+      - minio-data:/data
+      - ./minio.license:/minio.license:ro
+    networks:
+      - lakehouse
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local || curl -sf http://localhost:9000/minio/health/live || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # ---------------------------------------------------------------------
+  # One-shot init: register alias + create the Iceberg warehouse "sandbox".
+  # ---------------------------------------------------------------------
+  mc-init:
+    image: ${MC_IMAGE}
+    container_name: lakehouse-mc-init
+    depends_on:
+      minio:
+        condition: service_started
+    entrypoint: ["/bin/sh", "/scripts/init-warehouse.sh"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      WAREHOUSE: ${WAREHOUSE}
+    volumes:
+      - ./scripts:/scripts:ro
+    networks:
+      - lakehouse
+    restart: "no"
+
+  # ---------------------------------------------------------------------
+  # Trino — single node (coordinator == worker). Iceberg connector.
+  # ---------------------------------------------------------------------
+  trino:
+    image: ${TRINO_IMAGE}
+    container_name: lakehouse-trino
+    depends_on:
+      minio:
+        condition: service_started
+    ports:
+      - "${TRINO_PORT}:8080"           # HTTP + Web UI
+    volumes:
+      - ./trino/etc/catalog:/etc/trino/catalog:ro
+    networks:
+      - lakehouse
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/info | grep -q '\"starting\":false' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  # ---------------------------------------------------------------------
+  # Spark — kept alive; use `spark-sql` via docker exec.
+  # Catalog config is baked into /opt/spark/conf/spark-defaults.conf.
+  # ---------------------------------------------------------------------
+  spark:
+    image: ${SPARK_IMAGE}
+    container_name: lakehouse-spark
+    user: root                          # so the mounted ivy volume is writable
+    depends_on:
+      minio:
+        condition: service_started
+    entrypoint: ["/bin/bash", "-c", "tail -f /dev/null"]
+    ports:
+      - "${SPARK_UI_PORT}:4040"        # Spark UI (active during a spark-sql session)
+    volumes:
+      - ./spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+      - ./data:/data:ro
+      - ./scripts:/scripts:ro
+      - spark-ivy:/opt/spark/work-dir/.ivy2
+    networks:
+      - lakehouse
+
+networks:
+  lakehouse:
+    name: lakehouse
+
+volumes:
+  minio-data:
+    name: lakehouse-minio-data
+  spark-ivy:
+    name: lakehouse-spark-ivy
