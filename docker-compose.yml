@@ -5,7 +5,33 @@ name: data-lakehouse
 #   Storage + catalog : MinIO AIStor (native Iceberg REST catalog @ /_iceberg)
 #   Compute           : Apache Spark (spark-sql) + Trino
 # All host ports use the 3xxxx scheme (default port prefixed with "3").
+#   Orchestration     : Apache Airflow (LocalExecutor) — drives Spark + Trino
 # ─────────────────────────────────────────────────────────────────────────
+
+# Shared config for all Airflow services (webserver, scheduler, init).
+x-airflow-common: &airflow-common
+  build: ./airflow
+  image: lakehouse-airflow:local
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    # Native Trino connection used by the DAG (conn_id: trino_default)
+    AIRFLOW_CONN_TRINO_DEFAULT: trino://admin@trino:8080/
+    AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER}
+    AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - airflow-logs:/opt/airflow/logs
+    - /var/run/docker.sock:/var/run/docker.sock   # so DAGs can `docker exec` into Spark
+  user: "${AIRFLOW_UID:-50000}:0"
+  group_add:
+    - "${DOCKER_GID:-986}"                          # host docker socket group
+  networks:
+    - lakehouse
 
 services:
   # ---------------------------------------------------------------------
@@ -98,6 +124,71 @@ services:
     networks:
       - lakehouse
 
+  # ---------------------------------------------------------------------
+  # Airflow — orchestration. Metadata DB (Postgres) + init + webserver +
+  # scheduler, LocalExecutor. DAGs drive Trino (native conn) and Spark
+  # (docker exec) to run pipelines against the shared Iceberg catalog.
+  # ---------------------------------------------------------------------
+  airflow-postgres:
+    image: postgres:16
+    container_name: lakehouse-airflow-postgres
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-pg-data:/var/lib/postgresql/data
+    networks:
+      - lakehouse
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # One-shot: migrate the metadata DB and create the admin user.
+  airflow-init:
+    <<: *airflow-common
+    container_name: lakehouse-airflow-init
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username "$${AIRFLOW_ADMIN_USER}" --password "$${AIRFLOW_ADMIN_PASSWORD}" \
+          --firstname Admin --lastname User --role Admin --email admin@example.com || true
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: lakehouse-airflow-webserver
+    command: webserver
+    ports:
+      - "${AIRFLOW_PORT}:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: lakehouse-airflow-scheduler
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
 networks:
   lakehouse:
     name: lakehouse
@@ -107,3 +198,7 @@ volumes:
     name: lakehouse-minio-data
   spark-ivy:
     name: lakehouse-spark-ivy
+  airflow-pg-data:
+    name: lakehouse-airflow-pg-data
+  airflow-logs:
+    name: lakehouse-airflow-logs

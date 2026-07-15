@@ -2,7 +2,7 @@
 
 A minimal Docker Compose lakehouse: **MinIO AIStor** (storage **and** native Iceberg
 REST catalog) with **Apache Spark** (`spark-sql`) and **Trino** as compute engines,
-all sharing one Iceberg catalog.
+all sharing one Iceberg catalog — orchestrated by **Apache Airflow**.
 
 See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design.
 
@@ -26,6 +26,7 @@ Trino ─────────────┘   (Iceberg REST @ /_iceberg) �
 | MinIO S3 API + catalog | http://localhost:39000  (catalog: `/_iceberg`) |
 | Trino Web UI | http://localhost:38090 |
 | Spark UI | http://localhost:34040 (only during a `spark-sql` session) |
+| Airflow UI | http://localhost:38081 (`admin` / `admin`) |
 
 > Ports are set in `.env`. `38080` was already in use on this host, so Trino uses `38090`.
 
@@ -91,6 +92,33 @@ docker compose down            # remove containers, KEEP volumes/data
 docker compose down -v         # full reset (DESTROYS all data)
 ```
 
+## Orchestration with Airflow
+
+An **Apache Airflow** (LocalExecutor) layer schedules and runs pipelines against
+the same Iceberg catalog. It drives **Trino** over a native connection and
+**Spark** via `docker exec` — the same commands you run by hand.
+
+```bash
+# Airflow starts with the rest of the stack (docker compose up -d)
+# UI: http://localhost:38081  (admin / admin)
+```
+
+The bundled DAG **`lakehouse_roundtrip`** demonstrates the cross-engine flow:
+
+1. `spark_write` — Spark creates `sandbox.ops.orders` and writes 3 rows
+2. `trino_write` — Trino inserts 2 more rows into the same table (native connection)
+3. `spark_read` — Spark reads the table back, seeing all 5 rows
+
+Trigger it from the UI, or from the CLI:
+```bash
+docker exec lakehouse-airflow-scheduler airflow dags trigger lakehouse_roundtrip
+```
+
+> DAGs live in [`airflow/dags/`](./airflow/dags/); the image (Airflow + Docker CLI +
+> Trino provider) is built from [`airflow/Dockerfile`](./airflow/Dockerfile).
+> `DOCKER_GID` in `.env` must match the host's Docker socket group
+> (`stat -c '%g' /var/run/docker.sock`) so Airflow can `docker exec` into Spark.
+
 ## Configuration
 | File | Purpose |
 |------|---------|
@@ -99,6 +127,8 @@ docker compose down -v         # full reset (DESTROYS all data)
 | `trino/etc/catalog/iceberg.properties` | Trino → AIStor catalog config |
 | `scripts/*.sql` | sample DDL/DML for both engines |
 | `scripts/smoke-test.sh` | full 4-step round-trip verification |
+| `airflow/Dockerfile` | Airflow image (Docker CLI + Trino provider) |
+| `airflow/dags/` | Airflow DAGs (e.g. `lakehouse_roundtrip`) |
 
 ## Notes
 - The MinIO startup banner `License: MinIO Community License` refers to the binary's

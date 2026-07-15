@@ -19,5 +19,10 @@ presentation.html
 PRODUCTION-DEPLOYMENT-PLAN.md
 SPARK-MIGRATION-SUMMARY.md
 
+# --- Python cache (Airflow DAGs) ---
+__pycache__/
+*.pyc
+airflow/logs/
+
 # --- Local tooling ---
 .claude/
