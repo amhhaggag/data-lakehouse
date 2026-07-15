@@ -1,5 +1,10 @@
 # Lakehouse Sandbox — Hands-On Usage Guide
 
+> **First time / fresh clone?** Do the one-time setup in
+> [`README.md`](./README.md#prerequisites) first — clone the repo,
+> `cp .env.example .env`, and drop your AIStor license at `./minio.license`.
+> Then start here.
+
 A step-by-step, **copy-paste-only** walkthrough. Every code block below can be
 pasted directly into your terminal, top to bottom. By the end you will have:
 
